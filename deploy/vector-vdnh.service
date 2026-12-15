@@ -1,0 +1,21 @@
+[Unit]
+Description=Vector VDNH project management system
+After=network.target
+
+[Service]
+Type=simple
+User=vector
+Group=vector
+WorkingDirectory=/opt/vector-vdnh
+EnvironmentFile=/etc/vector-vdnh.env
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/vector-vdnh/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+services:
+  vector-vdnh:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: vector-vdnh
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+      - ./secrets:/app/secrets:ro
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
