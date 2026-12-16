@@ -1,8 +1,8 @@
 {
   "name": "vector-vdnh",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
-  "description": "Вектор ВДНХ — управление проектами, авторизация, роли и зеркало Google",
+  "description": "Вектор ВДНХ — проекты, роли, вход по списку и архив в Google",
   "type": "module",
   "scripts": {
     "start": "node server.mjs",

@@ -517,6 +517,9 @@ select.filter:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(50,95,2
 .user-main{min-width:0;flex:1}
 .user-name{font-size:14px;font-weight:600;overflow-wrap:anywhere}
 .user-sub{font-size:11.5px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.user-pass{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:#5A6880;margin-top:4px;min-width:0}
+.user-pass code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#F4F7FD;border:1px solid #E4EAF5;border-radius:5px;padding:1px 5px;color:#22314F;font-size:11.5px;overflow-wrap:anywhere;max-width:100%}
+.user-pass em{color:#9A6B1A;font-style:normal;font-size:11px}
 .user-role{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:99px;font-size:10.5px;font-weight:600;background:#F0F4FC;color:#4A5B78;white-space:nowrap}
 .user-role.admin{background:#E9F0FE;color:#1F55C4}
 .user-role.editor{background:#E7F6EF;color:#0F7A55}
@@ -3117,7 +3120,7 @@ async function openUsersModal() {
         <span class="count" id="usersCount"></span>
         <button class="btn btn-primary btn-sm" id="addUserBtn">${icon('plus', 15)}<span>Добавить пользователя</span></button>
       </div>
-      <div class="form-note" style="margin:0 0 10px">Пароли не отображаются. Для смены пароля используйте кнопку со значком ключа.</div>
+      <div class="form-note" style="margin:0 0 10px">Пароли видны администратору и выгружаются в папку Google «Доступы». Храните папку в закрытом доступе. Для смены используйте кнопку со значком ключа.</div>
       <div class="users-list" id="usersList"><div class="preview-loading" style="padding:30px"><div class="spinner"></div><span>Загрузка…</span></div></div>`,
     footer: `<button class="btn btn-ghost" data-close>Закрыть</button>`,
   });
@@ -3140,6 +3143,7 @@ async function openUsersModal() {
         <div class="user-main">
           <div class="user-name">${esc(u.name)}</div>
           <div class="user-sub">${u.lastLogin ? 'Последний вход: ' + stampText(u.lastLogin) : 'Ещё не входил(а) в систему'}</div>
+          <div class="user-pass">Пароль: ${u.password ? `<code>${esc(u.password)}</code><button class="mini-btn" data-copy-pass="${esc(u.id)}" aria-label="Скопировать пароль" title="Скопировать пароль">${icon('copy', 13)}</button>` : '<em>недоступен — задайте новый</em>'}</div>
         </div>
         <span class="user-role ${esc(u.role)}">${esc(roleLabel(u.role))}</span>
         <div class="user-actions">
@@ -3166,6 +3170,17 @@ async function openUsersModal() {
     if (editBtn) {
       const user = users.find((u) => u.id === editBtn.dataset.userEdit);
       if (user) openUserForm(user, refresh);
+      return;
+    }
+    const copyBtn = e.target.closest('[data-copy-pass]');
+    if (copyBtn) {
+      const user = users.find((u) => u.id === copyBtn.dataset.copyPass);
+      if (user?.password) {
+        navigator.clipboard?.writeText(user.password).then(
+          () => toast('Пароль скопирован'),
+          () => toast('Не удалось скопировать пароль', 'error'),
+        );
+      }
       return;
     }
     const resetBtn = e.target.closest('[data-user-reset]');
@@ -3416,6 +3431,7 @@ async function openGoogleModal() {
           <div><span>Доступ</span><b>${st.authMode === 'oauth' ? 'OAuth пользователя' : st.authMode === 'service_account' ? 'Сервисный аккаунт' : '—'}${st.serviceAccountEmail ? '<br>' + esc(st.serviceAccountEmail) : ''}</b></div>
           <div><span>Последняя синхронизация</span><b>${st.lastSync ? esc(stampText(st.lastSync)) : 'ещё не выполнялась'}</b></div>
         </div>
+        <div class="form-note" style="background:#FFF8EC;border-color:#F5E3C3;color:#7A4B00">В папке «Доступы» хранится открытый архив паролей. Ограничьте доступ к Google Диску: ссылка на папку не должна быть публичной.</div>
         ${lastError ? `<div class="form-error" style="margin-top:10px">${esc(lastError)}</div>` : ''}
         ${!st.configured ? `<div class="form-note">Для обычного Google Диска подключите OAuth пользователя:
           <br>1. Включите Google Drive API и Google Sheets API в Google Cloud.

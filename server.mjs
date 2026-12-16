@@ -118,6 +118,7 @@ ensureColumn('accounts', 'role', "TEXT NOT NULL DEFAULT 'viewer'");
 ensureColumn('accounts', 'status', "TEXT NOT NULL DEFAULT 'active'");
 ensureColumn('accounts', 'last_login', 'TEXT');
 ensureColumn('accounts', 'password_changed', 'TEXT');
+ensureColumn('accounts', 'password_plain', 'TEXT');
 
 /* ------------------------------------------------------------------ */
 /*  Утилиты                                                            */
@@ -237,9 +238,9 @@ function formatActivationCode(value) {
 const accountByIdStmt = db.prepare('SELECT * FROM accounts WHERE id = ?');
 const accountByLoginStmt = db.prepare('SELECT * FROM accounts WHERE login = ?');
 const allAccountsStmt = db.prepare('SELECT * FROM accounts ORDER BY created');
-const insertAccountStmt = db.prepare(`INSERT INTO accounts (id, name, login, password_hash, salt, role, status, created, last_login, password_changed)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`);
-const updateAccountStmt = db.prepare(`UPDATE accounts SET name = ?, login = ?, role = ?, password_hash = ?, salt = ?, status = ?, last_login = ?, password_changed = ? WHERE id = ?`);
+const insertAccountStmt = db.prepare(`INSERT INTO accounts (id, name, login, password_hash, salt, password_plain, role, status, created, last_login, password_changed)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`);
+const updateAccountStmt = db.prepare(`UPDATE accounts SET name = ?, login = ?, password_hash = ?, salt = ?, password_plain = ?, role = ?, status = ?, last_login = ?, password_changed = ? WHERE id = ?`);
 const deleteAccountStmt = db.prepare('DELETE FROM accounts WHERE id = ?');
 const adminAccountStmt = db.prepare("SELECT * FROM accounts WHERE role = 'admin' ORDER BY created LIMIT 1");
 const adminCountStmt = db.prepare("SELECT COUNT(*) AS c FROM accounts WHERE role = 'admin'");
@@ -278,6 +279,14 @@ function publicUser(row) {
     status: row.status,
     created: row.created,
     lastLogin: row.last_login ?? row.lastLogin ?? null,
+  };
+}
+function adminUser(row) {
+  if (!row) return null;
+  return {
+    ...publicUser(row),
+    password: row.password_plain || null,
+    passwordChanged: row.password_changed || null,
   };
 }
 function getAdminAccount() {
@@ -322,7 +331,7 @@ function ensureAdminAccount() {
       admin = accountByLoginStmt.get('admin');
     } else {
       const now = nowISO();
-      insertAccountStmt.run(crypto.randomUUID(), 'Администратор', 'admin', null, null, 'admin', 'pending', now, null);
+      insertAccountStmt.run(crypto.randomUUID(), 'Администратор', 'admin', null, null, null, 'admin', 'pending', now, null);
       admin = getAdminAccount();
     }
   }
@@ -1134,8 +1143,10 @@ function buildGoogleTables() {
   });
 
   const userRows = [['ID', 'ФИО', 'Уровень доступа', 'Статус', 'Создан', 'Последний вход']];
+  const passwordRows = [['ФИО', 'Уровень доступа', 'Пароль', 'Пароль изменён']];
   users.forEach((u) => {
     userRows.push([u.id, u.name, ROLE_TEXT[u.role] || u.role, ACCOUNT_STATUS_TEXT[u.status] || u.status, u.created, u.last_login || '']);
+    passwordRows.push([u.name, ROLE_TEXT[u.role] || u.role, u.password_plain || 'недоступен (задайте новый)', u.password_changed || '']);
   });
 
   const historyRows = [['Версия', 'Проект', 'Дата изменения', 'Автор', 'Тип действия']];
@@ -1181,12 +1192,30 @@ function buildGoogleTables() {
   return {
     'Проекты': projectRows,
     'Пользователи': userRows,
+    'Пароли': passwordRows,
     'История': historyRows,
     'Ключевые даты': eventRows,
     'Финансы': financeRows,
     'Журнал действий': actionRows,
     'Сводка': summaryRows,
   };
+}
+
+function buildPasswordArchive() {
+  const users = allAccountsStmt.all().slice().sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  return JSON.stringify({
+    application: 'Вектор ВДНХ',
+    generatedAt: nowISO(),
+    warning: 'Открытый архив паролей. Храните папку в закрытом доступе.',
+    users: users.map((u) => ({
+      id: u.id,
+      name: u.name,
+      role: u.role,
+      status: u.status,
+      password: u.password_plain || null,
+      passwordChanged: u.password_changed || null,
+    })),
+  }, null, 2);
 }
 
 function setGoogleError(message) {
@@ -1219,6 +1248,10 @@ async function runGoogleMirror(account = null) {
       backupPath: snapshot,
       files,
       tables: buildGoogleTables(),
+      passwordArchive: {
+        name: 'vector-vdnh-passwords.json',
+        content: buildPasswordArchive(),
+      },
     });
     setSetting('google_sheet_id', result.sheetId);
     setSetting('google_last_sync', result.syncedAt);
@@ -1372,7 +1405,7 @@ const server = http.createServer(async (req, res) => {
       if (!admin) return json(res, 500, { error: 'Учётная запись администратора не найдена' });
       const { salt, hash } = hashPassword(password);
       const stamp = nowISO();
-      updateAccountStmt.run(admin.name, 'admin', 'admin', hash, salt, 'active', stamp, stamp, admin.id);
+      updateAccountStmt.run(admin.name, 'admin', hash, salt, password, 'admin', 'active', stamp, stamp, admin.id);
       deleteSettingStmt.run('admin_activation_hash');
       try { fs.unlinkSync(ACTIVATION_FILE); } catch { /* файла может не быть */ }
       clearRateFailures(key);
@@ -1407,10 +1440,11 @@ const server = http.createServer(async (req, res) => {
       const pwdError = passwordError(payload.newPassword, account.role);
       if (pwdError) return json(res, 400, { error: pwdError });
       const { salt, hash } = hashPassword(payload.newPassword);
-      db.prepare('UPDATE accounts SET password_hash = ?, salt = ?, password_changed = ? WHERE id = ?')
-        .run(hash, salt, nowISO(), account.id);
+      db.prepare('UPDATE accounts SET password_hash = ?, salt = ?, password_plain = ?, password_changed = ? WHERE id = ?')
+        .run(hash, salt, payload.newPassword, nowISO(), account.id);
       revokeSessions(account.id, auth.tokenHash);
       logAction(auth.account, 'password_change');
+      scheduleGoogleSync();
       return json(res, 200, { ok: true });
     }
 
@@ -1571,7 +1605,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/users') {
       const auth = requireAuth(req, res, ['admin']);
       if (!auth) return;
-      const users = allAccountsStmt.all().map(publicUser).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+      const users = allAccountsStmt.all().map(adminUser).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
       return json(res, 200, { users, total: users.length });
     }
 
@@ -1594,14 +1628,14 @@ const server = http.createServer(async (req, res) => {
       const id = crypto.randomUUID();
       const stamp = nowISO();
       try {
-        insertAccountStmt.run(id, name, login, hash, salt, role, 'active', stamp, stamp);
+        insertAccountStmt.run(id, name, login, hash, salt, payload.password, role, 'active', stamp, stamp);
       } catch (e) {
         if (String(e.message).includes('UNIQUE')) {
           return json(res, 409, { error: 'Пользователь с таким ФИО уже существует' });
         }
         throw e;
       }
-      const user = publicUser(accountByIdStmt.get(id));
+      const user = adminUser(accountByIdStmt.get(id));
       logAction(auth.account, 'user_create', null, null, `Создан пользователь: ${name}; доступ: ${role === 'editor' ? 'редактор' : 'просмотр'}`);
       scheduleGoogleSync();
       return json(res, 200, { user });
@@ -1625,6 +1659,7 @@ const server = http.createServer(async (req, res) => {
       }
       let passwordHash = target.password_hash;
       let salt = target.salt;
+      let passwordPlain = target.password_plain;
       let passwordChanged = target.password_changed;
       let passwordProvided = false;
       if (typeof payload.password === 'string' && payload.password !== '') {
@@ -1633,14 +1668,15 @@ const server = http.createServer(async (req, res) => {
         const hashed = hashPassword(payload.password);
         passwordHash = hashed.hash;
         salt = hashed.salt;
+        passwordPlain = payload.password;
         passwordChanged = nowISO();
         passwordProvided = true;
       }
       const roleChanged = target.role !== role;
       try {
         updateAccountStmt.run(
-          name, login, role, passwordHash, salt, target.status, target.last_login,
-          passwordChanged, target.id,
+          name, login, passwordHash, salt, passwordPlain, role, target.status,
+          target.last_login, passwordChanged, target.id,
         );
       } catch (e) {
         if (String(e.message).includes('UNIQUE')) {
@@ -1660,7 +1696,7 @@ const server = http.createServer(async (req, res) => {
       if (name !== target.name) {
         logAction(auth.account, 'user_update', null, null, `Изменено ФИО: ${target.name} → ${name}`);
       }
-      const user = publicUser(accountByIdStmt.get(target.id));
+      const user = adminUser(accountByIdStmt.get(target.id));
       scheduleGoogleSync();
       return json(res, 200, { user, passwordChanged: passwordProvided, roleChanged });
     }
@@ -1677,13 +1713,13 @@ const server = http.createServer(async (req, res) => {
       const hashed = hashPassword(payload.password);
       const changed = nowISO();
       updateAccountStmt.run(
-        target.name, target.login, target.role, hashed.hash, hashed.salt,
-        target.status, target.last_login, changed, target.id,
+        target.name, target.login, hashed.hash, hashed.salt, payload.password,
+        target.role, target.status, target.last_login, changed, target.id,
       );
       revokeSessions(target.id, target.id === auth.account.id ? auth.tokenHash : null);
       logAction(auth.account, 'password_reset', null, null, `Сброшен пароль пользователя: ${target.name}`);
       scheduleGoogleSync();
-      return json(res, 200, { ok: true, user: publicUser(accountByIdStmt.get(target.id)) });
+      return json(res, 200, { ok: true, user: adminUser(accountByIdStmt.get(target.id)) });
     }
 
     if (req.method === 'POST' && pathname === '/api/users/delete') {

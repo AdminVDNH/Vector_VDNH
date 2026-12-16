@@ -241,12 +241,26 @@ async function uploadFile(name, content, mimeType, folderId) {
   return { ...existing, ...data };
 }
 
-async function createSpreadsheet(folderId) {
+async function createFolder(name, parentId) {
+  return apiJson(`${DRIVE_API}/files?fields=id,name,webViewLink&supportsAllDrives=true`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+    body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [parentId] }),
+  });
+}
+
+async function ensureSubfolder(name, parentId) {
+  const existing = await findFile(name, parentId, 'application/vnd.google-apps.folder');
+  if (existing) return existing;
+  return createFolder(name, parentId);
+}
+
+async function createSpreadsheet(folderId, name = SHEET_NAME) {
   return apiJson(`${DRIVE_API}/files?fields=id,name,webViewLink&supportsAllDrives=true`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8' },
     body: JSON.stringify({
-      name: SHEET_NAME,
+      name,
       mimeType: 'application/vnd.google-apps.spreadsheet',
       parents: [folderId],
     }),
@@ -257,11 +271,11 @@ async function getSpreadsheet(sheetId) {
   return apiJson(`${SHEETS_API}/${encodeURIComponent(sheetId)}?fields=spreadsheetId,properties.title,sheets.properties`);
 }
 
-async function ensureSpreadsheet(sheetId, folderId) {
+async function ensureSpreadsheet(sheetId, folderId, name = SHEET_NAME) {
   if (sheetId) return getSpreadsheet(sheetId);
-  const existing = await findFile(SHEET_NAME, folderId, 'application/vnd.google-apps.spreadsheet');
+  const existing = await findFile(name, folderId, 'application/vnd.google-apps.spreadsheet');
   if (existing) return getSpreadsheet(existing.id);
-  const created = await createSpreadsheet(folderId);
+  const created = await createSpreadsheet(folderId, name);
   return getSpreadsheet(created.id);
 }
 
@@ -351,27 +365,42 @@ async function formatTables(sheetId, sheets, titles) {
  * @param {{name:string,path:string,mime:string}[]} options.files
  * @param {Record<string, any[][]>} options.tables
  */
-export async function syncGoogleMirror({ folderId, sheetId = null, backupPath = null, files = [], tables = {} }) {
+export async function syncGoogleMirror({ folderId, sheetId = null, backupPath = null, files = [], tables = {}, passwordArchive = null }) {
   const config = getGoogleConfig();
   const targetFolder = folderId || config.folderId;
   const folder = await getFolder(targetFolder);
   const uploaded = [];
 
+  const dataFolder = await ensureSubfolder('Данные', targetFolder);
+  const backupFolder = await ensureSubfolder('Резервные копии', targetFolder);
+  const systemFolder = await ensureSubfolder('Системные файлы', targetFolder);
+  const accessFolder = await ensureSubfolder('Доступы', targetFolder);
+
   if (backupPath) {
     const name = 'vector-vdnh-backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.sqlite';
     const content = await fsp.readFile(backupPath);
-    await createBinaryFile(name, content, 'application/x-sqlite3', targetFolder);
+    await createBinaryFile(name, content, 'application/x-sqlite3', backupFolder.id);
     uploaded.push(name);
   }
 
   for (const file of files) {
     if (!file?.path || !fs.existsSync(file.path)) continue;
     const content = await fsp.readFile(file.path);
-    await uploadFile(file.name, content, file.mime || 'application/octet-stream', targetFolder);
+    await uploadFile(file.name, content, file.mime || 'application/octet-stream', systemFolder.id);
     uploaded.push(file.name);
   }
 
-  const meta = await ensureSpreadsheet(sheetId, targetFolder);
+  if (passwordArchive?.content) {
+    await uploadFile(
+      passwordArchive.name || 'vector-vdnh-passwords.json',
+      Buffer.from(passwordArchive.content, 'utf8'),
+      'application/json',
+      accessFolder.id,
+    );
+    uploaded.push(passwordArchive.name || 'vector-vdnh-passwords.json');
+  }
+
+  const meta = await ensureSpreadsheet(sheetId, dataFolder.id);
   const spreadsheetId = meta.spreadsheetId;
   const titles = Object.keys(tables);
   const sheets = await ensureTables(spreadsheetId, titles);
@@ -384,6 +413,10 @@ export async function syncGoogleMirror({ folderId, sheetId = null, backupPath = 
     ok: true,
     folderId: targetFolder,
     folderUrl: folder.webViewLink || `https://drive.google.com/drive/folders/${targetFolder}`,
+    dataFolderUrl: dataFolder.webViewLink || null,
+    backupFolderUrl: backupFolder.webViewLink || null,
+    systemFolderUrl: systemFolder.webViewLink || null,
+    accessFolderUrl: accessFolder.webViewLink || null,
     sheetId: spreadsheetId,
     sheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
     uploadedFiles: uploaded,
